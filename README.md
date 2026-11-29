@@ -92,7 +92,7 @@ Prices are not tracked. If you speak one (for example "16 rupaye kilo"), it can 
 - **Unmet demand** is stored separately and never reduces stock.
 - Stock is not editable directly. It only changes through confirmed transactions.
 
-## Offline
+## Offline (MVP)
 
 If the browser is offline, or the server is unreachable, the command is saved on the device as a **Pending Sync** draft
 (IndexedDB). When the connection is back, load the draft, interpret it and review it before confirming.
@@ -173,24 +173,11 @@ docker-compose.yml                 db (Postgres 16), backend (FastAPI), frontend
 - Offline Pending Sync drafts
 - Runs from one Docker command with no keys
 
-**Not included, by decision**
-- Selling prices, revenue, discounts and profit. Kuber tracks quantities only.
-  The only price field is an optional purchase cost, used for stock valuation.
-- Checks for fractional quantities of countable items (for example 1.5 soap bars).
-  The shopkeeper fixes these in the review table.
-
-**Not built yet**
-- Setting minimum stock by voice. Edit minimums in the Products tab for now.
-- A "Kuber" wake word and hands-free listening. Voice is tap-to-speak.
-- Saving unclear or noisy speech to a server-side scratchpad. Only the offline drafts are saved.
-- Login and multiple shops.
-
 ## Known limits
 
 - The interpreter is rule-based. It is predictable, but it can miss phrasing it has not seen.
-- Speech recognition accuracy in a noisy shop has not been tested.
-- Speech recognition works in Chrome-based browsers and depends on Google's browser service.
-- Hindi voice replies depend on the voices installed on the device.
+- Speech recognition works in Chrome-based browsers and depends on Google's browser service and wispr dictation mode.
+
 
 ## Troubleshooting
 
@@ -199,7 +186,3 @@ docker-compose.yml                 db (Postgres 16), backend (FastAPI), frontend
 - **Backend not connecting:** run `docker compose logs backend`. The app waits for the database to be healthy.
 - **Slow first build:** the base images download once. Later builds reuse the cache.
 
-## Security
-
-Never commit `.env` or real shop or customer data. The default database password in `docker-compose.yml`
-is for local development only. Set your own in `.env`.
