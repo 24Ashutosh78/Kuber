@@ -7,4 +7,7 @@ dist/
 .DS_Store
 .vscode/
 .idea/
-.env.example
+backend/static/posters/*
+!backend/static/posters/.gitkeep
+backend/static/logos/*
+!backend/static/logos/.gitkeep

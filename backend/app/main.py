@@ -1,10 +1,16 @@
+import os
 from contextlib import asynccontextmanager
 from collections import defaultdict
 from decimal import Decimal
 from uuid import uuid4
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from .routers.reports import router as reports_router
+from .routers.marketing import router as marketing_router
+from .routers.invoices import router as invoices_router
+from .routers.businesses import router as businesses_router
+from .routers.campaigns import router as campaigns_router
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from .database import Base, engine, get_db
@@ -26,6 +32,14 @@ app = FastAPI(title="Kuber API", description="Voice-first stock and demand manag
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:8080", "http://127.0.0.1:8080"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 app.include_router(reports_router)
+app.include_router(marketing_router)
+app.include_router(invoices_router)
+app.include_router(businesses_router)
+app.include_router(campaigns_router)
+
+static_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "static"))
+os.makedirs(static_path, exist_ok=True)
+app.mount("/static", StaticFiles(directory=static_path), name="static")
 @app.get("/api/v1/health")
 def health(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   Activity, AlertTriangle, Boxes, ClipboardList, Mic, Package,
-  RefreshCw, ShoppingBasket, Wifi, WifiOff, IndianRupee, TrendingUp
+  RefreshCw, ShoppingBasket, Wifi, WifiOff, IndianRupee, TrendingUp,
+  Receipt, Printer, Share2, Volume2, Sparkles, Check
 } from 'lucide-react'
+import FestivalMarketingStudio from './FestivalMarketingStudio'
 
 type Product = {
   id: number
@@ -196,6 +198,345 @@ type SpeechWindow = Window & {
   webkitSpeechRecognition?: new () => SpeechRecognitionLike
 }
 
+type InvoiceItemRow = {
+  product_id: number | null
+  product_name: string
+  quantity: number
+  unit: string
+  unit_price: number
+}
+
+type InvoiceOutput = {
+  invoice_number: string
+  transaction_id?: number | null
+  created_at_formatted: string
+  shop_name: string
+  shop_address: string
+  customer_name: string
+  customer_phone: string
+  items: { product_id?: number | null; product_name: string; quantity: number; unit: string; unit_price: number; line_total: number }[]
+  subtotal: number
+  discount_amount: number
+  grand_total: number
+  payment_mode: string
+  notes: string
+  voice_announcement: string
+  whatsapp_share_url: string
+}
+
+function getDefaultRate(name: string, product?: Product): number {
+  const rates: Record<string, number> = {
+    sugar: 44, chini: 44, cheeni: 44,
+    rin: 15, 'rin soap': 15,
+    'bikaneri bhujia': 30, bikaneri: 30,
+    'haldiram bhujia': 35, haldiram: 35,
+    rice: 52, chawal: 52,
+    dal: 110,
+  }
+  const lower = name.toLowerCase().trim()
+  if (rates[lower]) return rates[lower]
+  for (const [k, v] of Object.entries(rates)) {
+    if (lower.includes(k)) return v
+  }
+  if (product && product.purchase_cost) {
+    return Math.round(Number(product.purchase_cost) * 1.2)
+  }
+  return 25
+}
+
+function InvoiceBuilder({
+  initialItems,
+  products,
+  transactionId,
+  onClose,
+}: {
+  initialItems: { product_id: number | null; product_name: string | null; quantity: number | null; unit: string | null }[]
+  products: Product[]
+  transactionId?: number | null
+  onClose: () => void
+}) {
+  const [customerName, setCustomerName] = useState('Walk-in Customer')
+  const [customerPhone, setCustomerPhone] = useState('')
+  const [shopName, setShopName] = useState('Apna Kirana Store')
+  const [shopAddress, setShopAddress] = useState('Near Main Market, Delhi NCR')
+  const [discountAmount, setDiscountAmount] = useState<number>(0)
+  const [paymentMode, setPaymentMode] = useState('Cash')
+  const [notes, setNotes] = useState('Thank you for shopping with us! Visit again.')
+  
+  const [rows, setRows] = useState<InvoiceItemRow[]>(() => {
+    return (initialItems.length ? initialItems : [{ product_id: null, product_name: 'Sugar', quantity: 1, unit: 'kg' }]).map(item => {
+      const prod = products.find(p => p.id === item.product_id)
+      const name = item.product_name || prod?.name || 'Item'
+      const rate = getDefaultRate(name, prod)
+      return {
+        product_id: item.product_id,
+        product_name: name,
+        quantity: item.quantity || 1,
+        unit: item.unit || prod?.unit || 'unit',
+        unit_price: rate,
+      }
+    })
+  })
+
+  const [generatedInvoice, setGeneratedInvoice] = useState<InvoiceOutput | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  const subtotal = rows.reduce((acc, r) => acc + (r.quantity * r.unit_price), 0)
+  const grandTotal = Math.max(0, subtotal - discountAmount)
+
+  function updateRow(index: number, patch: Partial<InvoiceItemRow>) {
+    setRows(current => current.map((r, i) => i === index ? { ...r, ...patch } : r))
+  }
+
+  function removeRow(index: number) {
+    setRows(current => current.filter((_, i) => i !== index))
+  }
+
+  function addRow() {
+    setRows(current => [
+      ...current,
+      { product_id: null, product_name: '', quantity: 1, unit: 'kg', unit_price: 20 }
+    ])
+  }
+
+  async function generateBill() {
+    if (!rows.length) {
+      setError('Invoice must have at least one product.')
+      return
+    }
+    setLoading(true)
+    setError('')
+    try {
+      const payload = {
+        transaction_id: transactionId,
+        customer_name: customerName.trim() || 'Walk-in Customer',
+        customer_phone: customerPhone.trim(),
+        shop_name: shopName.trim(),
+        shop_address: shopAddress.trim(),
+        items: rows.map(r => ({
+          product_id: r.product_id,
+          product_name: r.product_name,
+          quantity: Number(r.quantity),
+          unit: r.unit,
+          unit_price: Number(r.unit_price),
+        })),
+        discount_amount: Number(discountAmount) || 0,
+        payment_mode: paymentMode,
+        notes: notes.trim(),
+      }
+
+      const res = await fetch(`${API}/invoices/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Could not generate invoice.')
+      setGeneratedInvoice(data)
+
+      if ('speechSynthesis' in window && data.voice_announcement) {
+        const u = new SpeechSynthesisUtterance(data.voice_announcement)
+        u.lang = 'hi-IN'
+        window.speechSynthesis.cancel()
+        window.speechSynthesis.speak(u)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bill generation failed.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  function speakAnnouncement() {
+    if ('speechSynthesis' in window && generatedInvoice?.voice_announcement) {
+      const u = new SpeechSynthesisUtterance(generatedInvoice.voice_announcement)
+      u.lang = 'hi-IN'
+      window.speechSynthesis.cancel()
+      window.speechSynthesis.speak(u)
+    }
+  }
+
+  return (
+    <div className="bill-builder-card">
+      <div className="panel-heading">
+        <div>
+          <h3>🧾 Kirana Bill & Invoice Generator</h3>
+          <p>Review customer items, edit rates, apply negotiated discounts, and generate final invoice.</p>
+        </div>
+        <button type="button" className="text-button" onClick={onClose}>✕ Close</button>
+      </div>
+
+      {!generatedInvoice ? (
+        <>
+          <div className="bill-settings-grid">
+            <div className="bill-field">
+              <label>Customer Name</label>
+              <input className="bill-input" value={customerName} onChange={e => setCustomerName(e.target.value)} placeholder="e.g. Ramesh ji / Walk-in"/>
+            </div>
+            <div className="bill-field">
+              <label>WhatsApp Phone (Optional)</label>
+              <input className="bill-input" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} placeholder="e.g. 9876543210"/>
+            </div>
+            <div className="bill-field">
+              <label>Special Discount (₹)</label>
+              <input className="bill-input" type="number" min="0" step="1" value={discountAmount} onChange={e => setDiscountAmount(Number(e.target.value))}/>
+            </div>
+            <div className="bill-field">
+              <label>Payment Mode</label>
+              <select className="bill-input" value={paymentMode} onChange={e => setPaymentMode(e.target.value)}>
+                <option value="Cash">💵 Cash</option>
+                <option value="UPI">📱 UPI / QR</option>
+                <option value="Khata / Due">📒 Khata / Due</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Product Name</th>
+                  <th>Quantity</th>
+                  <th>Unit</th>
+                  <th>Rate (₹)</th>
+                  <th>Line Total</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row, idx) => (
+                  <tr key={idx}>
+                    <td>
+                      <input className="bill-input" value={row.product_name} onChange={e => updateRow(idx, { product_name: e.target.value })}/>
+                    </td>
+                    <td>
+                      <input className="bill-input" type="number" min="0.01" step="0.01" style={{ width: '80px' }} value={row.quantity} onChange={e => updateRow(idx, { quantity: Number(e.target.value) })}/>
+                    </td>
+                    <td>
+                      <input className="bill-input" style={{ width: '75px' }} value={row.unit} onChange={e => updateRow(idx, { unit: e.target.value })}/>
+                    </td>
+                    <td>
+                      <input className="bill-input" type="number" min="0" step="0.5" style={{ width: '90px' }} value={row.unit_price} onChange={e => updateRow(idx, { unit_price: Number(e.target.value) })}/>
+                    </td>
+                    <td>
+                      <b>₹{(row.quantity * row.unit_price).toFixed(2)}</b>
+                    </td>
+                    <td>
+                      <button type="button" className="text-button remove-draft" onClick={() => removeRow(idx)}>✕</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <button type="button" className="text-button" onClick={addRow} style={{ marginTop: '10px' }}>＋ Add Item</button>
+
+          {error && <div className="error-banner" style={{ marginTop: '12px' }}>{error}</div>}
+
+          <div className="bill-summary-bar">
+            <div>
+              <span>Subtotal: ₹{subtotal.toFixed(2)} | Discount: -₹{discountAmount.toFixed(2)} | </span>
+              <b>Grand Total: ₹{grandTotal.toFixed(2)}</b>
+            </div>
+            <button className="primary-button" onClick={generateBill} disabled={loading || !rows.length} style={{ background: '#d7f36b', color: '#102c32' }}>
+              {loading ? 'Generating…' : '✓ Approve & Create Final Bill'}
+            </button>
+          </div>
+        </>
+      ) : (
+        <div>
+          <div className="success-banner" style={{ marginBottom: '16px' }}>
+            🎉 Invoice <b>{generatedInvoice.invoice_number}</b> has been generated & saved to database!
+          </div>
+
+          <div className="receipt-wrapper">
+            <div className="receipt-card" id="printable-receipt">
+              <div className="receipt-header">
+                <h3>{generatedInvoice.shop_name}</h3>
+                <p>{generatedInvoice.shop_address}</p>
+                <p>CASH MEMO / RETAIL INVOICE</p>
+              </div>
+
+              <div className="receipt-meta">
+                <span><b>Bill:</b> {generatedInvoice.invoice_number}</span>
+                <span>{generatedInvoice.created_at_formatted}</span>
+              </div>
+              <div className="receipt-meta">
+                <span><b>Cust:</b> {generatedInvoice.customer_name}</span>
+                <span>{generatedInvoice.customer_phone || ''}</span>
+              </div>
+
+              <table className="receipt-table">
+                <thead>
+                  <tr>
+                    <th>Item</th>
+                    <th className="num">Qty</th>
+                    <th className="num">Rate</th>
+                    <th className="num">Amt</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {generatedInvoice.items.map((it, i) => (
+                    <tr key={i}>
+                      <td>{it.product_name}</td>
+                      <td className="num">{it.quantity} {it.unit}</td>
+                      <td className="num">₹{it.unit_price}</td>
+                      <td className="num">₹{it.line_total.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+
+              <div className="receipt-totals">
+                <div className="receipt-row">
+                  <span>Subtotal:</span>
+                  <span>₹{generatedInvoice.subtotal.toFixed(2)}</span>
+                </div>
+                {generatedInvoice.discount_amount > 0 && (
+                  <div className="receipt-row" style={{ color: '#287d57' }}>
+                    <span>Special Discount:</span>
+                    <span>-₹{generatedInvoice.discount_amount.toFixed(2)}</span>
+                  </div>
+                )}
+                <div className="receipt-row receipt-grand-total">
+                  <span>TOTAL AMOUNT:</span>
+                  <span>₹{generatedInvoice.grand_total.toFixed(2)}</span>
+                </div>
+                <div className="receipt-row">
+                  <span>Payment Mode:</span>
+                  <span><b>{generatedInvoice.payment_mode}</b></span>
+                </div>
+              </div>
+
+              <div className="receipt-footer">
+                <p>_{generatedInvoice.notes}_</p>
+                <p>Kuber Kirana Intelligence · Visit Again!</p>
+              </div>
+
+              <div className="receipt-actions">
+                <button type="button" className="primary-button" onClick={() => window.print()}>
+                  <Printer size={15} style={{ marginRight: '5px', verticalAlign: 'middle' }}/> Print Receipt
+                </button>
+                <button type="button" className="voice-button" style={{ background: '#25d366', color: 'white', marginTop: 0 }} onClick={() => window.open(generatedInvoice.whatsapp_share_url, '_blank')}>
+                  <Share2 size={15} style={{ marginRight: '5px', verticalAlign: 'middle' }}/> WhatsApp Bill
+                </button>
+                <button type="button" className="icon-button" onClick={speakAnnouncement} title="Read Out Voice">
+                  <Volume2 size={16}/>
+                </button>
+                <button type="button" className="text-button" onClick={() => setGeneratedInvoice(null)}>
+                  New Bill
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function VoiceAssistant({ products, onConfirmed }: { products: Product[]; onConfirmed: () => void }) {
   const [transcript, setTranscript] = useState('')
   const [action, setAction] = useState<VoiceAction>('auto')
@@ -208,6 +549,8 @@ function VoiceAssistant({ products, onConfirmed }: { products: Product[]; onConf
   useState<number | null>(null)
   const [pendingDrafts, setPendingDrafts] = useState<OfflineDraft[]>([])
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null)
+  const [showInvoiceBuilder, setShowInvoiceBuilder] = useState(false)
+  const [invoiceSourceItems, setInvoiceSourceItems] = useState<{ product_id: number | null; product_name: string | null; quantity: number | null; unit: string | null }[]>([])
 
   const refreshPendingDrafts = useCallback(async () => {
     try {
@@ -548,22 +891,64 @@ function VoiceAssistant({ products, onConfirmed }: { products: Product[]; onConf
             <td><button type="button" className="text-button remove-draft" onClick={() => removeItem(index)} disabled={busy} aria-label={`Remove ${item.product_name || item.source_text || 'item'}`}>Remove</button></td>
           </tr>)}
         </tbody></table></div>
-        <div className="review-footer"><p>Inventory is unchanged until you confirm. Check every product, quantity and unit.</p><button className="primary-button" onClick={confirm} disabled={busy || !canConfirm}>{busy ? 'Saving…' : 'Confirm and update'}</button></div>
+        <div className="review-footer">
+          <p>Inventory is unchanged until you confirm. Check every product, quantity and unit.</p>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="voice-button"
+              style={{ background: '#102c32', color: '#d7f36b', marginTop: 0 }}
+              onClick={() => {
+                setInvoiceSourceItems(interpretation.items)
+                setShowInvoiceBuilder(true)
+              }}
+            >
+              <Receipt size={16} style={{ marginRight: '6px', verticalAlign: 'middle' }}/>
+              🧾 Review & Create Bill
+            </button>
+            <button className="primary-button" onClick={confirm} disabled={busy || !canConfirm}>
+              {busy ? 'Saving…' : 'Confirm and update'}
+            </button>
+          </div>
+        </div>
         </>}
       </div>}
-      {lastConfirmedTransactionId !== null && (
-  <div className="success-banner">
-    <p>Transaction #{lastConfirmedTransactionId} was confirmed.</p>
 
-      <button
-        className="text-button"
-        onClick={() => void undoLastTransaction()}
-        disabled={busy}
-      >
-        {busy ? 'Processing…' : '↶ Undo last transaction'}
-      </button>
-  </div>
-)}
+      {showInvoiceBuilder && (
+        <InvoiceBuilder
+          initialItems={invoiceSourceItems.length ? invoiceSourceItems : (interpretation?.items || [])}
+          products={products}
+          transactionId={lastConfirmedTransactionId}
+          onClose={() => setShowInvoiceBuilder(false)}
+        />
+      )}
+
+      {lastConfirmedTransactionId !== null && (
+        <div className="success-banner" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+          <div>
+            <p style={{ margin: 0 }}>Transaction #{lastConfirmedTransactionId} was confirmed.</p>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="primary-button"
+              style={{ background: '#287d57', color: 'white', padding: '8px 12px' }}
+              onClick={() => {
+                setShowInvoiceBuilder(true)
+              }}
+            >
+              <Receipt size={14} style={{ marginRight: '5px', verticalAlign: 'middle' }}/> Generate Final Invoice
+            </button>
+            <button
+              className="text-button"
+              onClick={() => void undoLastTransaction()}
+              disabled={busy}
+            >
+              {busy ? 'Processing…' : '↶ Undo last transaction'}
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   )
 }
@@ -730,6 +1115,130 @@ function ProductManagement({ products, onSaved }: { products: Product[]; onSaved
   )
 }
 
+type SavedInvoice = {
+  id: number
+  invoice_number: string
+  transaction_id: number | null
+  customer_name: string
+  customer_phone: string
+  subtotal: number
+  discount_amount: number
+  grand_total: number
+  payment_mode: string
+  created_at: string
+  items: { product_name: string; quantity: number; unit: string; unit_price: number; line_total: number }[]
+}
+
+function InvoicesHistory({ products }: { products: Product[] }) {
+  const [invoices, setInvoices] = useState<SavedInvoice[]>([])
+  const [loading, setLoading] = useState(true)
+  const [showBuilder, setShowBuilder] = useState(false)
+
+  const fetchInvoices = useCallback(async () => {
+    setLoading(true)
+    try {
+      const res = await fetch(`${API}/invoices/recent`)
+      const data = await res.json()
+      setInvoices(data.invoices || [])
+    } catch {
+      // offline fallback
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void fetchInvoices()
+  }, [fetchInvoices])
+
+  function shareWhatsApp(inv: SavedInvoice) {
+    const text = encodeURIComponent(
+      `🧾 *CASH MEMO / INVOICE*\n` +
+      `Bill No: *${inv.invoice_number}*\n` +
+      `Customer: ${inv.customer_name}\n` +
+      `--------------------------------\n` +
+      (inv.items || []).map((it, i) => `${i + 1}. ${it.product_name} (${it.quantity} ${it.unit}) = ₹${it.line_total}`).join('\n') +
+      `\n--------------------------------\n` +
+      `Subtotal: ₹${inv.subtotal.toFixed(2)}\n` +
+      (inv.discount_amount > 0 ? `Special Discount: -₹${inv.discount_amount.toFixed(2)}\n` : '') +
+      `*GRAND TOTAL: ₹${inv.grand_total.toFixed(2)}*\n` +
+      `Payment: ${inv.payment_mode}\n` +
+      `Visit again! 🙏`
+    )
+    window.open(`https://api.whatsapp.com/send?text=${text}`, '_blank')
+  }
+
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <div>
+          <h3>🧾 Customer Invoices & Cash Memos</h3>
+          <p>Approved customer bills, discount records, payment modes, and WhatsApp receipts.</p>
+        </div>
+        <button className="primary-button" onClick={() => setShowBuilder(!showBuilder)}>
+          {showBuilder ? '✕ Close Generator' : '＋ Create New Bill'}
+        </button>
+      </div>
+
+      {showBuilder && (
+        <InvoiceBuilder
+          initialItems={[]}
+          products={products}
+          onClose={() => {
+            setShowBuilder(false)
+            void fetchInvoices()
+          }}
+        />
+      )}
+
+      {loading ? (
+        <div className="empty">Loading recent invoices…</div>
+      ) : !invoices.length ? (
+        <div className="empty">No customer invoices created yet. Speak a transaction or tap "Create New Bill" above.</div>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Invoice #</th>
+                <th>Date & Time</th>
+                <th>Customer</th>
+                <th>Subtotal</th>
+                <th>Discount</th>
+                <th>Final Amount</th>
+                <th>Payment Mode</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {invoices.map(inv => (
+                <tr key={inv.id}>
+                  <td><b>{inv.invoice_number}</b></td>
+                  <td>{inv.created_at ? new Date(inv.created_at).toLocaleString('en-IN') : '—'}</td>
+                  <td>{inv.customer_name}</td>
+                  <td>₹{inv.subtotal.toFixed(2)}</td>
+                  <td style={{ color: inv.discount_amount > 0 ? '#287d57' : 'inherit' }}>
+                    {inv.discount_amount > 0 ? `-₹${inv.discount_amount.toFixed(2)}` : '₹0'}
+                  </td>
+                  <td><b style={{ color: '#173c40' }}>₹{inv.grand_total.toFixed(2)}</b></td>
+                  <td><span className="pill good">{inv.payment_mode}</span></td>
+                  <td>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button type="button" className="text-button" onClick={() => shareWhatsApp(inv)}>
+                        <Share2 size={13} style={{ marginRight: '3px', verticalAlign: 'middle' }}/> WhatsApp
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )
+}
+
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
@@ -797,6 +1306,8 @@ export default function App() {
     { label: 'Stock', icon: Boxes },
     { label: 'Products', icon: Package },
     { label: 'Voice Assistant', icon: Mic },
+    { label: 'Invoices', icon: Receipt },
+    { label: 'Festival Studio', icon: Sparkles },
     { label: 'Customer Demand', icon: ShoppingBasket },
     { label: 'Restock & Reports', icon: ClipboardList },
   ]
@@ -842,6 +1353,10 @@ export default function App() {
         {activeTab === 'Products' && <ProductManagement products={products} onSaved={() => { void loadData(); void loadReports() }} />}
 
         {activeTab === 'Voice Assistant' && <VoiceAssistant products={products} onConfirmed={() => { void loadData(); void loadReports() }} />}
+
+        {activeTab === 'Invoices' && <InvoicesHistory products={products} />}
+
+        {activeTab === 'Festival Studio' && <FestivalMarketingStudio />}
 
         {activeTab === 'Customer Demand' && <section className="panel"><div className="panel-heading"><div><h3>Unmet customer demand</h3><p>Unavailable-product requests recorded without reducing stock</p></div><span className="pill">{displayValue(asRecord(demand).total_requests ?? demandRows.length)} requests</span></div><DataTable data={demand} preferredKeys={['products', 'items', 'demands', 'records']} emptyText="No unmet customer demand has been recorded yet."/></section>}
 
