@@ -106,8 +106,92 @@ Nothing in a draft changes inventory until you confirm.
 | Stock | All products with current stock and minimum level |
 | Products | Add products, edit names, aliases, unit, minimum and purchase cost |
 | Voice Assistant | Speak or type, review, confirm, undo, and the Pending Sync queue |
+| Invoices | Cash memo review, keyboard bill editing, thermal printing, and 1-click WhatsApp bill dispatch |
+| Festival Studio | AI-powered festival marketing campaign creation, multi-size poster generator, copywriter, and multi-channel publishing |
 | Customer Demand | Unmet requests grouped by product |
 | Restock & Reports | Restock recommendations, daily and monthly reports, inventory valuation |
+
+---
+
+# Festival Marketing Studio
+
+**Festival Marketing Studio** is an AI-powered, multi-business marketing automation platform designed for local kirana and retail stores (e.g. *Sharma Sweets* in Dhanbad). It produces complete festival marketing campaigns using open-source AI models, local inference, and zero-cost mock providers.
+
+### Key Capabilities
+
+1. **Multi-Business Onboarding & Branding:**
+   - Multi-tenant business profiles with custom branding (name, category, logo, address, contact number, brand colors, and fonts).
+   - Pre-seeded with *Sharma Sweets* (Dhanbad, Jharkhand) for instant demonstration.
+   - Logo upload and static asset serving at `/static/logos/` and `/static/posters/`.
+
+2. **AI Marketing Content Generator (`campaign_generator.py`):**
+   - Generates structured marketing copy validated against Pydantic models.
+   - **WhatsApp:** Catchy opening line, short promo message, detailed festive promo, Hindi/Hinglish copy, and phone-linked CTA.
+   - **Google Business Profile:** Headline, description, store hours, and direct call CTA.
+   - **Instagram:** Engaging caption, story copy, and local + festive hashtags.
+   - **Facebook:** Primary post text, festive headline, and call-to-action.
+   - **Hyper-Local Meta Ad Strategy:** Target locality, radius (e.g., 5 km), local interest targeting, duration, and suggested daily budget in INR.
+
+3. **Multi-Format AI Poster Generator (`poster_generator.py`):**
+   - Generates festive visual backgrounds using open-source image models or local procedural generators (golden bokeh, gradients, sparkles).
+   - Composes professional typography and branding using Pillow across **4 required production formats**:
+     - **Instagram Story / WhatsApp Status:** 1080 × 1920 (9:16 vertical)
+     - **Instagram Feed:** 1080 × 1350 (4:5 portrait)
+     - **Google Business Profile Creative:** 1200 × 900 (4:3 landscape)
+     - **High-Resolution Master:** 1080 × 1350 (300 DPI equivalent)
+   - Supports 3 visual templates: *Premium festive*, *Modern minimal*, and *Traditional Indian festive* with live 1-click re-composition.
+
+4. **Human-in-the-Loop Approval & Publishing Lifecycle:**
+   - Campaigns follow a strict state machine: `DRAFT -> GENERATING -> GENERATED -> REVIEW_REQUIRED -> APPROVED -> SCHEDULED / PUBLISHED`.
+   - **Strict Advertising Guardrail:** Meta ad campaigns are strictly created in **PAUSED** state with explicit owner sign-off.
+   - Unconfigured external accounts provide seamless 1-click fallback workflows (direct WhatsApp click-to-chat web/app links, downloadable poster assets).
+
+5. **Interchangeable Open-Source AI Adapters (`backend/app/ai/`):**
+   - **Text Generation:**
+     - `MockTextProvider`: Instant zero-cost local mock matching Qwen 2.5 schema (default).
+     - `OllamaTextProvider`: Local inference with Qwen 2.5 (`ollama run qwen2.5:7b-instruct`).
+     - `HuggingFaceTextProvider`: Serverless or dedicated HF Inference Endpoints (`Qwen/Qwen2.5-72B-Instruct`).
+   - **Image Generation:**
+     - `MockImageProvider`: Local procedural festive background generator using Pillow (no GPU required).
+     - `HuggingFaceImageProvider`: FLUX.1-schnell or SDXL via Hugging Face Inference API.
+     - `ComfyUIImageProvider`: Local/remote ComfyUI websocket worker.
+
+6. **FastMCP Server Suite (`backend/app/mcp_servers/`):**
+   - `design_mcp_server.py`: Background generation, campaign copy, multi-format poster composition & resizing.
+   - `whatsapp_mcp_server.py`: WhatsApp Cloud API message & poster dispatch with fallback share links.
+   - `google_business_mcp_server.py`: Google Business Profile post & offer management.
+   - `meta_mcp_server.py`: Organic Instagram/Facebook posting and PAUSED Meta ad draft creation.
+
+---
+
+## Configuration & Environment Variables
+
+Create a `.env` file from `.env.example`:
+
+```bash
+# AI Model Providers (Defaults run 100% free with local mock)
+TEXT_PROVIDER=mock          # Options: mock | ollama | huggingface
+IMAGE_PROVIDER=mock         # Options: mock | huggingface | comfyui
+
+# Hugging Face Endpoints (Optional)
+HF_API_TOKEN=
+HF_TEXT_MODEL_URL=https://api-inference.huggingface.co/models/Qwen/Qwen2.5-72B-Instruct
+HF_IMAGE_MODEL_URL=https://api-inference.huggingface.co/models/black-forest-labs/FLUX.1-schnell
+
+# Ollama Local (Optional)
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=qwen2.5:7b-instruct
+
+# Meta & WhatsApp Cloud APIs (Optional)
+META_APP_ID=
+META_APP_SECRET=
+WHATSAPP_PHONE_NUMBER_ID=
+WHATSAPP_ACCESS_TOKEN=
+
+# Google Business Profile (Optional)
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+```
 
 **Restock recommendations** list products at or below their minimum, or requested repeatedly while unavailable
 (two or more recorded requests), with a suggested quantity.
@@ -140,27 +224,41 @@ Bikaneri Bhujia, Haldiram Bhujia, Rice and Dal. Restarting refreshes aliases onl
 
 ## Tests
 
+Run the full automated test suite (including Hindi quantity parser, AI model adapters, multi-format poster composition, FastMCP servers, and end-to-end campaign lifecycle):
+
 ```bash
 cd backend
-pip install -r requirements-dev.txt
-pytest
+pip install -r requirements.txt
+PYTHONPATH=. DATABASE_URL="sqlite:///:memory:" pytest tests/ -v
 ```
 
-The current tests cover the Hindi quantity parser and correction handling.
+All 13 tests execute in under 3 seconds using in-memory SQLite and local mock providers, without requiring external API keys or GPU resources.
 
 ## Project layout
 
 ```
 backend/
-  app/main.py                      API routes
-  app/models.py  schemas.py        database tables and request/response shapes
-  app/services/quantity_parser.py  Hindi quantity words, units, corrections
-  app/services/voice_interpreter.py  product matching and item interpretation
-  app/services/stock_ledger.py     confirm and undo (idempotent, ledger based)
-  app/routers/reports.py           reports and inventory valuation
-  app/seed.py                      demo products
+  app/main.py                      API routes & static poster mounting
+  app/models.py  schemas.py        database tables and Pydantic schemas
+  app/ai/                          interchangeable AI adapters (Qwen, FLUX, SDXL, ComfyUI, Mock)
+  app/services/
+    campaign_generator.py          AI marketing copywriter (WhatsApp, GBP, Instagram, Facebook, Meta)
+    poster_generator.py            Pillow multi-format composition (Story, Feed, Google, High-Res)
+    quantity_parser.py             Hindi quantity words, units, corrections
+    voice_interpreter.py           product matching and item interpretation
+    stock_ledger.py                confirm and undo (idempotent, ledger based)
+  app/mcp_servers/                 FastMCP servers for Design, WhatsApp, Google Business & Meta
+  app/routers/
+    businesses.py                  multi-tenant business onboarding & branding
+    campaigns.py                   campaign creation, AI generation, approval & publishing
+    invoices.py                    fast keyboard-edited billing & thermal receipt service
+    marketing.py  reports.py       stock marketing & inventory reports
+  app/seed.py                      demo products & Sharma Sweets initial seed
 frontend/
-  src/App.tsx                      all screens, voice input and offline queue
+  src/
+    App.tsx                        core dashboard & navigation
+    FestivalMarketingStudio.tsx    complete festival marketing studio interface
+    styles.css                     styling & thermal print layouts
 docker-compose.yml                 db (Postgres 16), backend (FastAPI), frontend (React + nginx)
 ```
 

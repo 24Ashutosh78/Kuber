@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Session
-from .models import Product
+from .models import Product, Business, ConnectedAccount
 
 # English, Hinglish and Devanagari aliases are stored together.
 # Keep aliases comma-separated because the voice interpreter splits on
@@ -68,5 +68,32 @@ def seed_products(db: Session):
         # Existing databases already have demo products. Update only aliases;
         # never reset current_stock, minimum_stock or purchase_cost here.
         product.aliases = item["aliases"]
+
+    # Seed initial demo business for Festival Marketing Studio
+    if db.query(Business).count() == 0:
+        demo_biz = Business(
+            name="Sharma Sweets",
+            category="Sweet Shop & Snacks",
+            description="Authentic Indian sweets, handcrafted desi ghee mithai, and fresh festive snack hampers.",
+            address="Shop No. 12, Main Market Road",
+            locality="Bank More",
+            city="Dhanbad, Jharkhand",
+            contact_number="+91 98765 43210",
+            website="https://sharmasweets.in",
+            preferred_language="English and Hindi",
+            brand_colors="#173c40,#d7f36b",
+            brand_fonts="Manrope, DM Sans"
+        )
+        db.add(demo_biz)
+        db.flush()
+
+        for p in ["whatsapp", "google_business", "meta_instagram", "meta_facebook"]:
+            db.add(ConnectedAccount(
+                business_id=demo_biz.id,
+                platform=p,
+                account_id=f"{p}-demo-1",
+                account_name=f"Sharma Sweets ({p.title()})",
+                status="unconnected"
+            ))
 
     db.commit()
