@@ -1,12 +1,15 @@
 from contextlib import asynccontextmanager
 from collections import defaultdict
+from decimal import Decimal
+from uuid import uuid4
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from .routers.reports import router as reports_router
 from sqlalchemy.orm import Session
 from sqlalchemy import text
 from .database import Base, engine, get_db
 from .models import Product, StockTransaction, StockMovement, CustomerDemand
-from .schemas import ProductOut, VoiceQuantityRequest, VoiceInterpretRequest, VoiceInterpretResponse, ConfirmTransactionRequest, UndoTransactionRequest
+from .schemas import ProductOut, ProductCreate, ProductUpdate, VoiceQuantityRequest, VoiceInterpretRequest, VoiceInterpretResponse, ConfirmTransactionRequest, UndoTransactionRequest
 from .seed import seed_products
 from .services.quantity_parser import extract_latest_quantity
 from .services.voice_interpreter import interpret_transcript
@@ -22,6 +25,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Kuber API", description="Voice-first stock and demand management.", version="0.5.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:8080", "http://127.0.0.1:8080"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
+app.include_router(reports_router)
 @app.get("/api/v1/health")
 def health(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))
@@ -30,6 +34,86 @@ def health(db: Session = Depends(get_db)):
 @app.get("/api/v1/products", response_model=list[ProductOut])
 def list_products(db: Session = Depends(get_db)):
     return db.query(Product).filter(Product.active.is_(True)).order_by(Product.name).all()
+
+@app.post("/api/v1/products", response_model=ProductOut, status_code=201)
+def create_product(payload: ProductCreate, db: Session = Depends(get_db)):
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Product name cannot be blank.")
+
+    existing = db.query(Product).filter(Product.name.ilike(name)).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="A product with this name already exists.")
+
+    product = Product(
+        name=name,
+        aliases=payload.aliases.strip(),
+        unit=payload.unit.strip(),
+        current_stock=Decimal("0"),
+        minimum_stock=payload.minimum_stock,
+        purchase_cost=payload.purchase_cost,
+        active=True,
+    )
+    db.add(product)
+    db.flush()
+
+    # Opening stock is recorded as a stock_in ledger movement, not silently
+    # written into current_stock. This preserves inventory history.
+    if payload.initial_stock > 0:
+        transaction = StockTransaction(
+            idempotency_key=f"product-opening-{uuid4().hex}",
+            status="confirmed",
+        )
+        db.add(transaction)
+        db.flush()
+        db.add(StockMovement(
+            transaction_id=transaction.id,
+            product_id=product.id,
+            movement_type="stock_in",
+            quantity=payload.initial_stock,
+            unit=product.unit,
+        ))
+        product.current_stock = payload.initial_stock
+
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+@app.patch("/api/v1/products/{product_id}", response_model=ProductOut)
+def update_product(product_id: int, payload: ProductUpdate, db: Session = Depends(get_db)):
+    product = db.query(Product).filter(Product.id == product_id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found.")
+
+    changes = payload.model_dump(exclude_unset=True)
+    if "name" in changes:
+        changes["name"] = changes["name"].strip()
+        if not changes["name"]:
+            raise HTTPException(status_code=422, detail="Product name cannot be blank.")
+        duplicate = db.query(Product).filter(
+            Product.name.ilike(changes["name"]),
+            Product.id != product_id,
+        ).first()
+        if duplicate:
+            raise HTTPException(status_code=409, detail="Another product already uses this name.")
+
+    if "aliases" in changes and changes["aliases"] is not None:
+        changes["aliases"] = changes["aliases"].strip()
+    if "unit" in changes and changes["unit"] is not None:
+        changes["unit"] = changes["unit"].strip()
+        if not changes["unit"]:
+            raise HTTPException(status_code=422, detail="Unit cannot be blank.")
+
+    # Stock is intentionally not editable here. Use stock-in/stock-out
+    # transactions so every quantity change remains in the ledger.
+    for field, value in changes.items():
+        setattr(product, field, value)
+
+    db.commit()
+    db.refresh(product)
+    return product
+
 
 @app.get("/api/v1/dashboard")
 def dashboard(db: Session = Depends(get_db)):
@@ -53,18 +137,57 @@ def voice_quantity(payload: VoiceQuantityRequest):
         note = f"Quantity detected: {q['normalized_value']} {q['normalized_unit']}. Verify before saving."
     return {"transcript": payload.transcript, **result, "note": note}
 
+def detect_voice_action(transcript: str) -> str:
+    """Infer an action only when the spoken wording gives a clear signal."""
+    import re
+    text_value = transcript.lower()
+
+    demand_patterns = [
+        r"customer", r"customers", r"mang(?:a|i|e|wa)", r"maang", r"demand",
+        r"available nahi", r"stock nahi", r"nahi tha", r"nahi hai", r"out of stock",
+        r"नहीं था", r"नहीं है", r"मांग", r"माँग",r"नहीं है", r"नहीं मिला", r"नहीं मिली",
+        r"खत्म हो गया", r"खत्म है",
+        r"उपलब्ध नहीं", r"स्टॉक खत्म",
+        r"available nahi", r"nahi mila", r"nahi mili",
+    ]
+    stock_in_patterns = [
+        r"aaya", r"aayi", r"aaye", r"received", r"purchase", r"bought",
+        r"delivered", r"stock in", r"jama",
+        r"\badd\s+karo\b", r"\badd\s+kar\s+do\b",
+        r"\badd\s+karna\b", r"\bdaal\s+do\b", r"\bdaalo\b",
+        r"\bstore\s+kar(?:o|na)?\b",
+        r"जमा", r"आया", r"आई", r"आयी", r"मिला", r"मिली",
+        r"डाल दो", r"डालो", r"जोड़ दो",
+        r"ऐड करो", r"ऐड कर दो", r"एड करो", r"एड कर दो",
+        r"जोड़ो", r"जोड़ दो", r"डाल दो", r"डालो",
+    ]
+    stock_out_patterns = [
+        r"sold", r"sale", r"bika", r"biki", r"becha", r"diya", r"nikla", r"used",
+        r"stock out", r"बेचा", r"बिका", r"बिकी", r"बिक्री"
+    ]
+
+    if any(re.search(pattern, text_value) for pattern in demand_patterns):
+        return "unmet_demand"
+    if any(re.search(pattern, text_value) for pattern in stock_in_patterns):
+        return "stock_in"
+    if any(re.search(pattern, text_value) for pattern in stock_out_patterns):
+        return "stock_out"
+    raise ValueError("I couldn't determine the transaction type. Choose Stock out, Stock in, or Customer demand and try again.")
+
+
 @app.post("/api/v1/voice/interpret", response_model=VoiceInterpretResponse)
 def voice_interpret(payload: VoiceInterpretRequest, db: Session = Depends(get_db)):
     products = db.query(Product).filter(Product.active.is_(True)).all()
     try:
-        items, ready = interpret_transcript(payload.transcript, products, payload.action)
+        selected_action = detect_voice_action(payload.transcript) if payload.action == "auto" else payload.action
+        items, ready = interpret_transcript(payload.transcript, products, selected_action)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc))
     if not items:
         return {"transcript": payload.transcript, "items": [], "ready_to_confirm": False,
                 "note": "No product quantities recognized. Keep this capture pending for verification."}
     return {"transcript": payload.transcript, "items": items, "ready_to_confirm": ready,
-            "note": "Interpretation only: inventory has not been changed. Review each item before confirmation."}
+            "note": f"Detected transaction type: {selected_action}. Interpretation only: inventory has not been changed. Review each item before confirmation."}
 
 @app.post("/api/v1/transactions/confirm")
 def confirm_stock_transaction(payload: ConfirmTransactionRequest, db: Session = Depends(get_db)):

@@ -1,4 +1,5 @@
 import re
+from difflib import SequenceMatcher
 from .quantity_parser import WORDS, UNIT_LOOKUP, parse_quantity
 
 CORRECTION_RE = re.compile(r"\b(?:nahi|nahin|matlab|actually|no)\b|नहीं|नहि", re.I)
@@ -19,21 +20,62 @@ def _aliases(product):
     values.extend(x.strip() for x in re.split(r"[,;|]", raw) if x.strip())
     return [x.lower() for x in values if x]
 
+def _normalise(value: str) -> str:
+    value = value.lower().strip()
+    value = re.sub(r"[^\w\s]", " ", value, flags=re.UNICODE)       
+    return re.sub(r"\s+", " ", value).strip()
+
+
 def _match_product(text, products):
-    lowered = text.lower()
-    matches = []
+    """Exact unique match first; otherwise return ranked, non-binding suggestions."""
+    query = _normalise(text)
+    if not query:
+        return None, False, []
+
+    exact_matches = []
     for product in products:
         for alias in _aliases(product):
-            if re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", lowered):
-                matches.append((len(alias), product))
-    if not matches:
-        return None, False
-    matches.sort(key=lambda x: x[0], reverse=True)
-    best_len = matches[0][0]
-    best_products = {m[1].id: m[1] for m in matches if m[0] == best_len}
-    if len(best_products) != 1:
-        return None, True
-    return next(iter(best_products.values())), False
+            alias_norm = _normalise(alias)
+            if alias_norm and re.search(r"(?<!\w)" + re.escape(alias_norm) + r"(?!\w)", query):
+                exact_matches.append((len(alias_norm), product))
+
+    if exact_matches:
+        exact_matches.sort(key=lambda x: x[0], reverse=True)
+        best_len = exact_matches[0][0]
+        best_products = {m[1].id: m[1] for m in exact_matches if m[0] == best_len}
+        if len(best_products) == 1:
+            return next(iter(best_products.values())), False, []
+        candidates = sorted(best_products.values(), key=lambda p: p.name.lower())
+        return None, True, candidates[:3]
+
+    # Fuzzy suggestions are never auto-selected. The shopkeeper must choose.
+    query_tokens = set(query.split())
+    scored = []
+    for product in products:
+        best_score = 0.0
+        for alias in _aliases(product):
+            alias_norm = _normalise(alias)
+            if not alias_norm:
+                continue
+            alias_tokens = set(alias_norm.split())
+            overlap = len(query_tokens & alias_tokens) / max(1, len(query_tokens | alias_tokens))
+            ratio = SequenceMatcher(None, query, alias_norm).ratio()
+            score = max(ratio, overlap)
+            if query in alias_norm or alias_norm in query:
+                score = max(score, 0.72)
+            best_score = max(best_score, score)
+        if best_score >= 0.34:
+            scored.append((best_score, product))
+
+    scored.sort(key=lambda pair: (-pair[0], pair[1].name.lower()))
+    candidates, seen = [], set()
+    for _, product in scored:
+        if product.id not in seen:
+            candidates.append(product)
+            seen.add(product.id)
+        if len(candidates) == 3:
+            break
+    return None, bool(candidates), candidates
 
 def interpret_transcript(transcript: str, products, action: str = "stock_out"):
     if action not in {"stock_out", "stock_in", "unmet_demand"}:
@@ -52,7 +94,7 @@ def interpret_transcript(transcript: str, products, action: str = "stock_out"):
             continue
 
         product_phrase = chunk[len(parsed.source_text):].strip(" ,.")
-        product, ambiguous = _match_product(product_phrase, products)
+        product, ambiguous, suggestions = _match_product(product_phrase, products)
 
         if ambiguous:
             item = {
@@ -60,7 +102,8 @@ def interpret_transcript(transcript: str, products, action: str = "stock_out"):
                 "quantity": parsed.normalized_value, "unit": parsed.normalized_unit,
                 "action": action, "status": "needs_verification",
                 "source_text": chunk,
-                "message": "More than one product matches this name. Please choose the exact product."
+                "message": "More than one product may match. Choose the exact product.",
+                "candidate_products": [{"id": p.id, "name": p.name, "unit": p.unit} for p in suggestions]
             }
         elif product is None:
             item = {
@@ -68,7 +111,8 @@ def interpret_transcript(transcript: str, products, action: str = "stock_out"):
                 "quantity": parsed.normalized_value, "unit": parsed.normalized_unit,
                 "action": action, "status": "needs_verification",
                 "source_text": chunk,
-                "message": "Product not found in catalogue. Add an alias or select a product."
+                "message": "Product not found confidently. Choose a suggestion or select a product manually.",
+                "candidate_products": [{"id": p.id, "name": p.name, "unit": p.unit} for p in suggestions]
             }
         else:
             item = {
@@ -76,7 +120,8 @@ def interpret_transcript(transcript: str, products, action: str = "stock_out"):
                 "quantity": parsed.normalized_value, "unit": parsed.normalized_unit,
                 "action": action, "status": "ready",
                 "source_text": chunk,
-                "message": "Product and quantity matched. Review before confirming."
+                "message": "Product and quantity matched. Review before confirming.",
+                "candidate_products": []
             }
 
         # Store the text between this quantity and the next one. A correction

@@ -20,6 +20,12 @@ class VoiceInterpretRequest(BaseModel):
     transcript: str
     action: str = "stock_out"
 
+class CandidateProduct(BaseModel):
+    id: int
+    name: str
+    unit: str
+
+
 class InterpretedItem(BaseModel):
     product_id: int | None
     product_name: str | None
@@ -29,6 +35,7 @@ class InterpretedItem(BaseModel):
     status: str
     source_text: str
     message: str
+    candidate_products: list[CandidateProduct] = Field(default_factory=list)
 
 class VoiceInterpretResponse(BaseModel):
     transcript: str
@@ -49,3 +56,22 @@ class ConfirmTransactionRequest(BaseModel):
 
 class UndoTransactionRequest(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+class ProductCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    aliases: str = Field(default="", max_length=500)
+    unit: str = Field(min_length=1, max_length=30)
+    initial_stock: Decimal = Field(default=Decimal("0"), ge=0)
+    minimum_stock: Decimal = Field(default=Decimal("0"), ge=0)
+    purchase_cost: Decimal | None = Field(default=None, ge=0)
+
+
+class ProductUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    aliases: str | None = Field(default=None, max_length=500)
+    unit: str | None = Field(default=None, min_length=1, max_length=30)
+    minimum_stock: Decimal | None = Field(default=None, ge=0)
+    purchase_cost: Decimal | None = Field(default=None, ge=0)
+    active: bool | None = None
+    
